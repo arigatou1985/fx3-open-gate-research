@@ -242,10 +242,13 @@ def main():
     all_ok = True
     pool_vol = pool.parents[1]
     print(f"Pool: {pool} ({pool.stat().st_size / 1e9:.2f} GB)")
-    # Each run goes in its own date-time session folder (from the Mac's real clock),
-    # so re-exports or new shoots never overwrite earlier ones. Clip ids restart at 1
-    # for every fresh pool, so without this a new CLIP0001 would clobber an old one.
+    # Output base: ~/Desktop/FX3_RAW_Exports by default, or --out=/path to override.
+    # Each run still gets its own date-time session subfolder (Mac clock) so re-exports
+    # or new shoots never overwrite — clip ids restart at 1 for every fresh pool.
     export_base = Path.home() / "Desktop" / "FX3_RAW_Exports"
+    for a in sys.argv[1:]:
+        if a.startswith("--out="):
+            export_base = Path(a.split("=", 1)[1]).expanduser()
     out_root = export_base / datetime.datetime.now().strftime("%Y-%m-%d_%H%M%S")
     out_root.mkdir(parents=True, exist_ok=True)
 
