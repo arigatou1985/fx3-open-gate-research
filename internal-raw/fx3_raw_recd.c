@@ -185,10 +185,12 @@ static void log_line(const char *msg) {
 static void build_linear16_dng_header(uint8_t hdr[RAW_HDR_BYTES], uint32_t w, uint32_t h,
                                       uint32_t sv_num, uint32_t sv_den) {
     memset(hdr, 0, RAW_HDR_BYTES);
+    /* Authoritative Sony ILME-FX3 camera->XYZ matrix (D65), x10000. Same sensor as
+     * ILCE-7SM3 / ZV-E1; from darktable rawspeed cameras.xml and LibRaw colordata.cpp. */
     static const int32_t cm1[18] = {
-        6680,10000, -1810,10000, -640,10000,
-        -4620,10000, 12510,10000, 2350,10000,
-        -790,10000, 1450,10000, 6180,10000
+        6912,10000, -2127,10000, -469,10000,
+        -4470,10000, 12175,10000, 2587,10000,
+        -398,10000, 1478,10000, 6492,10000
     };
     static const uint32_t wb[6] = { 7600,10000, 10000,10000, 11500,10000 };
     static const int32_t fr[2]  = { 24000, 1001 };
