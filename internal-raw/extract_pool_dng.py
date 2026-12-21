@@ -45,9 +45,10 @@ def probe_mp4(mp4: Path) -> tuple[float, str]:
         return (0.0, "")
 
 def audio_search_roots(pool_vol: Path) -> list[Path]:
-    """Where to look for the Slot-1 MP4s (for audio). Mounted cards, plus local
-    folders so a single-reader workflow works: copy the MP4s off the Slot-1 card
-    into ~/Desktop/CLIP (or pass --audio-dir=/some/path), then insert the pool card."""
+    """Where to look for the Slot-1 MP4s (for audio): every mounted card, plus any
+    folder you pass explicitly with --audio-dir=/path. For a single-reader workflow,
+    copy the MP4s (and their M01.XML) somewhere and point --audio-dir at it. There is
+    no hidden default location."""
     roots = []
     try:
         for vol in sorted(Path("/Volumes").iterdir()):
@@ -58,9 +59,6 @@ def audio_search_roots(pool_vol: Path) -> list[Path]:
     for a in sys.argv[1:]:
         if a.startswith("--audio-dir="):
             roots.append(Path(a.split("=", 1)[1]).expanduser())
-    default_dir = Path.home() / "Desktop" / "CLIP"
-    if default_dir.is_dir():
-        roots.append(default_dir)
     return roots
 
 def find_slot1_mp4s(pool_vol: Path) -> list[tuple[Path, float, str]]:
