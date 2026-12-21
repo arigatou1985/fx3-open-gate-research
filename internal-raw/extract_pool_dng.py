@@ -254,10 +254,41 @@ def main():
                         audio_note = f"AUDIO.wav synced from {m.name} (dur={mdur:.2f}s tc={mtc or 'n/a'})"
                         print(f"    + {audio_note}")
 
-            (cdir / "CLIP_INFO.txt").write_text(
-                f"CLIP_{cid:04d} | {act_w}x{h} ({aspect}, DefaultScale={sv_n}/{sv_d}) | "
-                f"frames={ok} dropped={dropped} fps={fps:.2f} speed={mbs:.1f} MB/s | {info} | {audio_note}\n"
-            )
+            mode = "Dual-slot REC (Red REC, synced)" if "REC" in info else "Standalone (Trash)"
+            drop_pct = (100.0 * dropped / (ok + dropped)) if (ok + dropped) else 0.0
+            info_lines = [
+                f"FX3 Internal RAW  —  CLIP_{cid:04d}",
+                f"Exported: {datetime.datetime.now():%Y-%m-%d %H:%M:%S} (Mac clock)",
+                "",
+                "[Source]",
+                "  Camera      : Sony ILME-FX3, firmware 7.02",
+                f"  Trigger     : {mode}",
+                "",
+                "[Recording]",
+                f"  Frames      : {ok}   Duration: {ok / 23.976:.2f} s @ 23.976 fps",
+                f"  Measured fps: {fps:.2f}   Dropped: {dropped} ({drop_pct:.1f}%)   w_err: {w_err}",
+                f"  Write speed : {mbs:.0f} MB/s   Frame size: {fbytes} B",
+                f"  Aspect      : {aspect}  (DefaultScale {sv_n}/{sv_d})",
+                "",
+                "[Image]",
+                f"  Resolution  : {w}x{h} full, {act_w} active width, 16-bit linear",
+                "  CFA / levels: RGGB, BlackLevel 512, WhiteLevel 65535, Photometric=CFA",
+                "  ColorMatrix1: authoritative Sony FX3 (D65) injected on export",
+                "  DefaultScale: tag corrected (daemon writes DefaultCropSize) — safe for Resolve",
+                "",
+                "[Audio]",
+                f"  {audio_note}",
+                "",
+                "[DaVinci Resolve]",
+                "  Linear sensor RAW (NOT S-Log3). Camera Raw: Decode Using = Clip,",
+                "  pick output Color Space/Gamma, set white balance with the eyedropper",
+                "  (in-DNG WB is a fixed placeholder). Import the DNG folder as a sequence;",
+                "  if AUDIO.wav is present, add it on the timeline aligned to the clip start.",
+                "",
+                f"[Daemon stats]  {info}",
+                "",
+            ]
+            (cdir / "CLIP_INFO.txt").write_text("\n".join(info_lines))
             print(f"    -> extracted {ok} DNGs into {cdir}")
         print(f"\nDONE! Open {out_root} in DaVinci Resolve.")
         if want_clear:
