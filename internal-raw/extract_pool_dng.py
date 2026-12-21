@@ -56,6 +56,39 @@ def find_slot1_mp4s(pool_vol: Path) -> list[tuple[Path, float, str]]:
                         mp4s.append((m, dur, tc))
     return mp4s
 
+# Authoritative Sony ILME-FX3 camera->XYZ color matrix (D65 / CalibrationIlluminant1=21),
+# scaled x10000. Identical for ILCE-7SM3 (A7S III) and ZV-E1 (same sensor); sourced from
+# darktable rawspeed data/cameras.xml and LibRaw src/tables/colordata.cpp.
+FX3_COLOR_MATRIX1 = (6912, -2127, -469, -4470, 12175, 2587, -398, 1478, 6492)
+
+def fix_dng_colormatrix(data: bytes) -> bytes:
+    """Overwrite ColorMatrix1 (tag 50721) with the authoritative FX3 matrix.
+
+    The camera daemon bakes an approximate matrix; replacing it with the real
+    FX3/A7S III values (denominator kept at 10000) gives Resolve/ACR a correct
+    camera->XYZ transform so colors decode accurately instead of looking generic.
+    """
+    if len(data) < 8 or data[:4] != b"II*\x00":
+        return data
+    ifd = struct.unpack_from("<I", data, 4)[0]
+    if ifd + 2 > len(data):
+        return data
+    ne = struct.unpack_from("<H", data, ifd)[0]
+    if ifd + 2 + ne * 12 > len(data):
+        return data
+    for i in range(ne):
+        eoff = ifd + 2 + i * 12
+        tag, typ, cnt = struct.unpack_from("<HHI", data, eoff)
+        if tag == 50721 and typ == 10 and cnt == 9:   # ColorMatrix1, SRATIONAL[9]
+            off = struct.unpack_from("<I", data, eoff + 8)[0]  # out-of-line (72 bytes > 4)
+            if off + 72 > len(data):
+                return data
+            buf = bytearray(data)
+            for k, num in enumerate(FX3_COLOR_MATRIX1):
+                struct.pack_into("<ii", buf, off + k * 8, num, 10000)
+            return bytes(buf)
+    return data
+
 def fix_dng_scale_tag(data: bytes) -> bytes:
     """Correct the camera's mis-numbered DefaultScale tag in a DNG header.
 
@@ -135,6 +168,7 @@ def main():
                         print(f"    Stopped early at frame {fi}")
                         break
                     data = fix_dng_scale_tag(data)
+                    data = fix_dng_colormatrix(data)
                     (cdir / f"FX3_RAW_{fi:06d}.dng").write_bytes(data)
                     ok = fi
 
