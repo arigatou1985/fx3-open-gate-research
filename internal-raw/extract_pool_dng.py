@@ -4,7 +4,7 @@
 Automatically scans mounted Slot-1 SD cards (/Volumes/*/M4ROOT/CLIP/*.MP4) and extracts matching
 48 kHz 24-bit PCM AUDIO.wav (2ch or 4ch XLR Top Handle!) straight into each CLIP_XXXX/ folder!
 """
-import os, re, shutil, struct, subprocess, sys
+import datetime, os, re, shutil, struct, subprocess, sys
 from pathlib import Path
 
 def cli_args() -> list[str]:
@@ -129,6 +129,20 @@ def extract_wav(mp4: Path, out_wav: Path) -> bool:
     )
     return r.returncode == 0 and out_wav.is_file() and out_wav.stat().st_size > 1000
 
+def clip_folder_name(cid: int, sv_n: int, raw_dur: float, info: str) -> str:
+    """Build the export folder name. Date-time prefix when the daemon stored a
+    recording start epoch (t=<epoch> in info), else a plain clip name. No dots
+    or colons so it is never mistaken for an extension or broken on macOS.
+    e.g. 2026-12-21_153412_CLIP0006_16-9_8s  or  CLIP0006_16-9_8s
+    """
+    asp = "3-2OG" if sv_n == 2848 else "16-9"
+    dur_s = max(1, round(raw_dur))
+    m = re.search(r"t=(\d+)", info)
+    if m:
+        ts = datetime.datetime.fromtimestamp(int(m.group(1)))
+        return f"{ts:%Y-%m-%d_%H%M%S}_CLIP{cid:04d}_{asp}_{dur_s}s"
+    return f"CLIP{cid:04d}_{asp}_{dur_s}s"
+
 def clear_pool_index(pool: Path, pool_sz: int, trimmed: int) -> None:
     """Reset the FX3POOL3 index to empty so the pool is ready to record again.
 
@@ -181,7 +195,7 @@ def main():
             raw_dur = frames / 23.976
             print(f"  CLIP_{cid:04d}: {frames} frames ({raw_dur:.2f}s) | {act_w}x{h} {aspect} | "
                   f"avg_fps={fps:.2f} dropped={dropped} ({mbs:.1f} MB/s) w_err={w_err} [{info}]")
-            cdir = out_root / f"CLIP_{cid:04d}"
+            cdir = out_root / clip_folder_name(cid, sv_n, raw_dur, info)
             cdir.mkdir(parents=True, exist_ok=True)
             with pool.open("rb") as pf:
                 pf.seek(start_off)
