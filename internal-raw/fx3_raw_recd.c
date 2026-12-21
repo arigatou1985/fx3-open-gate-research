@@ -6,7 +6,7 @@
  *      ZERO kernel exfat.ko needed, < 1ms lookup (instant record start!), strict opt-in refusal if RAW_POOL.FX3 absent.
  *   2. Multi-Clip FX3POOL3 Container (64KB index @ offset 0, frames @ 64KB+): shoot up to 128 sequential clips
  *      without overwriting! One-time BLKDISCARD on fresh pool -> subsequent clips start in < 0.1s!
- *   3. Auto-tags Adobe DNG DefaultScale (Tag 50720): 1:1 when Stock 16:9 (lrc=2408->2408),
+ *   3. Auto-tags Adobe DNG DefaultScale (Tag 50718): 1:1 when Stock 16:9 (lrc=2408->2408),
  *      and {1.0, 2848/2408} when opengated 3:2 Open Gate (lrc=2848->2408) is active!
  *   4. RT SCHED_FIFO 3-core copy + strictly-sequential Kernel AIO + physical red tally LEDs + zero-shootdown OSD.
  */
@@ -183,7 +183,7 @@ static void log_line(const char *msg) {
 
 /* Build 4096B Adobe DNG 1.4 16-bit Linear header with auto DefaultScale (1:1 for 16:9, 2848/2408 for 3:2 Open Gate!) */
 static void build_linear16_dng_header(uint8_t hdr[RAW_HDR_BYTES], uint32_t w, uint32_t h,
-                                      uint32_t sv_num, uint32_t sv_den) {
+                                      uint32_t sv_num, uint32_t sv_den, const char *datetime) {
     memset(hdr, 0, RAW_HDR_BYTES);
     /* Authoritative Sony ILME-FX3 camera->XYZ matrix (D65), x10000. Same sensor as
      * ILCE-7SM3 / ZV-E1; from darktable rawspeed cameras.xml and LibRaw colordata.cpp. */
@@ -199,7 +199,7 @@ static void build_linear16_dng_header(uint8_t hdr[RAW_HDR_BYTES], uint32_t w, ui
     const char *make = "SONY", *model = "ILME-FX3", *uniq = "Sony ILME-FX3 Internal RAW";
 
     struct ent { uint16_t tag, typ; uint32_t cnt, val; const void *ptr; uint32_t bytes; };
-    struct ent es[27]; int ne = 0;
+    struct ent es[32]; int ne = 0;
     #define AI(T,TY,C,V) es[ne++] = (struct ent){T,TY,C,V,NULL,0}
     #define AP(T,TY,C,P,B) es[ne++] = (struct ent){T,TY,C,0,P,B}
     AI(254, 4, 1, 0);
@@ -216,6 +216,7 @@ static void build_linear16_dng_header(uint8_t hdr[RAW_HDR_BYTES], uint32_t w, ui
     AI(278, 4, 1, h);
     AI(279, 4, 1, w * h * 2u);
     AI(284, 3, 1, 1);
+    AP(306, 2, 20, datetime, 20);   /* DateTime "YYYY:MM:DD HH:MM:SS" so DaVinci shows shoot time */
     AI(33421, 3, 2, 0x00020002u);
     AI(33422, 1, 4, 0x02010100u);
     AI(50706, 1, 4, 0x00000401u);
@@ -223,7 +224,7 @@ static void build_linear16_dng_header(uint8_t hdr[RAW_HDR_BYTES], uint32_t w, ui
     AP(50708, 2, 27, uniq, 27);
     AI(50714, 4, 1, 512);
     AI(50717, 4, 1, 65535);
-    AP(50720, 5, 2, def_scale, sizeof(def_scale)); /* DefaultScale (RATIONAL[2]: horiz, vert!) */
+    AP(50718, 5, 2, def_scale, sizeof(def_scale)); /* DefaultScale (RATIONAL[2]: horiz, vert) — tag 50718, NOT 50720 (DefaultCropSize), which Resolve reads as a 1x1 crop and crashes */
     AP(50721, 10, 9, cm1, sizeof(cm1));
     AP(50728, 5, 3, wb, sizeof(wb));
     AI(50778, 3, 1, 21);
@@ -1050,8 +1051,16 @@ static void record_one_clip(struct sony_uipc *u, struct im_info *im, int trig_mo
     }
     uint32_t sv_num = (og_lrc_in == 2848u && og_lrc_out == 2408u) ? 2848u : 1u;
     uint32_t sv_den = (og_lrc_in == 2848u && og_lrc_out == 2408u) ? 2408u : 1u;
-    build_linear16_dng_header(e.dng_buf[0], RAW_REC_W, RAW_MAX_H, sv_num, sv_den);
-    build_linear16_dng_header(e.dng_buf[1], RAW_REC_W, RAW_MAX_H, sv_num, sv_den);
+    /* Camera RTC at record start: epoch (for export folder naming via info) and a
+     * DNG DateTime string (tag 306) so DaVinci shows the shoot date/time. */
+    long wall_start = (long)time(NULL);
+    char dng_dt[24] = "0000:00:00 00:00:00";
+    { time_t wt = (time_t)wall_start; struct tm tmv;
+      if (localtime_r(&wt, &tmv))
+          snprintf(dng_dt, sizeof(dng_dt), "%04d:%02d:%02d %02d:%02d:%02d",
+                   tmv.tm_year + 1900, tmv.tm_mon + 1, tmv.tm_mday, tmv.tm_hour, tmv.tm_min, tmv.tm_sec); }
+    build_linear16_dng_header(e.dng_buf[0], RAW_REC_W, RAW_MAX_H, sv_num, sv_den, dng_dt);
+    build_linear16_dng_header(e.dng_buf[1], RAW_REC_W, RAW_MAX_H, sv_num, sv_den, dng_dt);
 
     osd_open(&e.osd, im);
     pthread_mutex_init(&e.c_mtx, NULL); pthread_cond_init(&e.c_start, NULL); pthread_cond_init(&e.c_done, NULL);
@@ -1184,8 +1193,8 @@ static void record_one_clip(struct sony_uipc *u, struct im_info *im, int trig_mo
         cl->start_off   = e.w_clip_start_off;
         cl->avg_fps     = (float)fps;
         cl->avg_mbs     = (float)mbs;
-        snprintf(cl->info, sizeof(cl->info), "%s %s %s dma=%.1f cpy=%.1f wr=%.1fms res=%llums",
-                 g_pool_fs, (trig_mode == TRIG_SONY_REC) ? "REC" : "TRASH",
+        snprintf(cl->info, sizeof(cl->info), "t=%ld %s %s %s dma=%.1f cpy=%.1f wr=%.1fms res=%llums",
+                 wall_start, g_pool_fs, (trig_mode == TRIG_SONY_REC) ? "REC" : "TRASH",
                  (sv_num == 2848u) ? "3:2_OG" : "16:9",
                  avg_dma, avg_cpy, avg_wr, (unsigned long long)res_ms);
         pidx->next_write_off = e.w_clip_start_off + (uint64_t)e.w_frames_written * (uint64_t)RAW_FILE_BYTES;
