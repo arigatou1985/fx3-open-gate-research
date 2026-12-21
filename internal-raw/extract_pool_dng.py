@@ -44,20 +44,39 @@ def probe_mp4(mp4: Path) -> tuple[float, str]:
     except Exception:
         return (0.0, "")
 
+def audio_search_roots(pool_vol: Path) -> list[Path]:
+    """Where to look for the Slot-1 MP4s (for audio). Mounted cards, plus local
+    folders so a single-reader workflow works: copy the MP4s off the Slot-1 card
+    into ~/Desktop/CLIP (or pass --audio-dir=/some/path), then insert the pool card."""
+    roots = []
+    try:
+        for vol in sorted(Path("/Volumes").iterdir()):
+            if vol != pool_vol:
+                roots.append(vol)
+    except OSError:
+        pass
+    for a in sys.argv[1:]:
+        if a.startswith("--audio-dir="):
+            roots.append(Path(a.split("=", 1)[1]).expanduser())
+    default_dir = Path.home() / "Desktop" / "CLIP"
+    if default_dir.is_dir():
+        roots.append(default_dir)
+    return roots
+
 def find_slot1_mp4s(pool_vol: Path) -> list[tuple[Path, float, str]]:
-    mp4s = []
-    for vol in sorted(Path("/Volumes").iterdir()):
-        if vol == pool_vol:
-            continue
-        for rel in ("PRIVATE/M4ROOT/CLIP", "M4ROOT/CLIP"):
-            clip_dir = vol / rel
-            if clip_dir.is_dir():
-                for m in sorted(clip_dir.glob("*.MP4"), key=lambda x: x.stat().st_mtime):
-                    if m.name.startswith("._"):
-                        continue
-                    dur, tc = probe_mp4(m)
-                    if dur > 0.2:
-                        mp4s.append((m, dur, tc))
+    mp4s, seen = [], set()
+    for root in audio_search_roots(pool_vol):
+        # the card layout (M4ROOT/CLIP) or a plain folder of copied MP4s
+        for cand in (root, root / "M4ROOT" / "CLIP", root / "PRIVATE" / "M4ROOT" / "CLIP"):
+            if not cand.is_dir():
+                continue
+            for m in sorted(cand.glob("*.MP4"), key=lambda x: x.stat().st_mtime):
+                if m.name.startswith("._") or m.resolve() in seen:
+                    continue
+                seen.add(m.resolve())
+                dur, tc = probe_mp4(m)
+                if dur > 0.2:
+                    mp4s.append((m, dur, tc))
     return mp4s
 
 # Authoritative Sony ILME-FX3 camera->XYZ color matrix (D65 / CalibrationIlluminant1=21),
