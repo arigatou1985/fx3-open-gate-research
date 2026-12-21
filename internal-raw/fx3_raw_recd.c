@@ -260,17 +260,22 @@ static int uipc_load(struct sony_uipc *u) {
     return (u->valloc && u->set_src && u->snd && u->snd_sync && u->rcv_tmo && u->free_msg && u->dyn_id) ? 0 : -2;
 }
 
+static void one_led_set(struct sony_uipc *u, uint32_t id, int on) {
+    void *msg = NULL;
+    if (u->valloc(0x807e002fU, &msg, 36u, 1u) != 0 || !msg) return;
+    u->set_src(msg, 0x807e0030U);
+    uint32_t *m = (uint32_t *)msg; memset(m, 0, 36u);
+    m[0] = 1u; m[1] = id; m[2] = 0u; m[3] = on ? 1u : 0u;
+    m[4] = 0xffffffffu; m[5] = 0xffffffffu;
+    if (u->snd(0x807e002fU, msg) != 0) u->free_msg(0x807e002fU, msg);
+}
+
 static void tally_leds_set(struct sony_uipc *u, int on) {
-    static const uint32_t leds[4] = { 0x6a, 0x83, 0x67, 0xd2 };
-    for (int i = 0; i < 4; i++) {
-        void *msg = NULL;
-        if (u->valloc(0x807e002fU, &msg, 36u, 1u) != 0 || !msg) continue;
-        u->set_src(msg, 0x807e0030U);
-        uint32_t *m = (uint32_t *)msg; memset(m, 0, 36u);
-        m[0] = 1u; m[1] = leds[i]; m[2] = 0u; m[3] = on ? 1u : 0u;
-        m[4] = 0xffffffffu; m[5] = 0xffffffffu;
-        if (u->snd(0x807e002fU, msg) != 0) u->free_msg(0x807e002fU, msg);
-    }
+    /* Front AF-assist / self-timer lamp (id 0x6a) intentionally omitted so it no
+     * longer lights during standalone RAW recording. Front/rear record tally
+     * (0x83, 0x67, 0xd2) is kept. */
+    static const uint32_t leds[3] = { 0x83, 0x67, 0xd2 };
+    for (int i = 0; i < 3; i++) one_led_set(u, leds[i], on);
 }
 
 static void tally_leds_blink(struct sony_uipc *u, int count, uint32_t on_ms, uint32_t off_ms) {
