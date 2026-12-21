@@ -577,16 +577,19 @@ static void osd_close(struct osd_ctx *o) {
 static char g_pool_dev[64] = "none";
 static char g_pool_fs[16]  = "none";
 
-static int resolve_vfat_pool_extents(struct pool_ext *exts, int max_exts, uint64_t *out_size) {
+static int resolve_vfat_pool_extents(const char *base, struct pool_ext *exts, int max_exts, uint64_t *out_size) {
     struct stat st;
-    if (stat(CFE_DEV, &st) != 0) return -1;
-    int cfd = open(CFE_DEV, O_RDWR); if (cfd < 0) return -1;
+    if (stat(base, &st) != 0) return -1;
+    int cfd = open(base, O_RDWR); if (cfd < 0) return -1;
     (void)ioctl(cfd, BLKRRPART, 0); close(cfd); usleep(50000u);
     unlink("/tmp_wbshd/nvme_p1");
     (void)mknod("/tmp_wbshd/nvme_p1", S_IFBLK | 0600, makedev(major(st.st_rdev), minor(st.st_rdev) + 1u));
     mkdir(MNT_PATH, 0755); (void)umount2(MNT_PATH, 0);
 
-    static const char *const parts[4] = { "/dev/nvme0n1p1", "/tmp_wbshd/nvme_p1", "/dev/nvme0n1p2", CFE_DEV };
+    char vp1[80], vp2[80];
+    snprintf(vp1, sizeof(vp1), "%sp1", base);
+    snprintf(vp2, sizeof(vp2), "%sp2", base);
+    const char *const parts[4] = { vp1, "/tmp_wbshd/nvme_p1", vp2, base };
     int mounted = 0;
     for (int i = 0; i < 4; i++) {
         if (access(parts[i], R_OK) != 0) continue;
@@ -636,20 +639,21 @@ static int resolve_vfat_pool_extents(struct pool_ext *exts, int max_exts, uint64
     return rc;
 }
 
-/* Try fast zero-mount exFAT first (<1ms!), fall back to FAT32 FIBMAP if card is FAT32. */
-static int resolve_any_pool(struct pool_ext *exts, int max_exts, uint64_t *out_size) {
-    /* 1. Try exFAT directly on /dev/nvme0n1p1 (part_off=0) or /dev/nvme0n1 (MBR/GPT part1 offset) */
-    int fd = open("/dev/nvme0n1p1", O_RDONLY);
+/* Try fast zero-mount exFAT first (<1ms!), fall back to FAT32 FIBMAP, for ONE device. */
+static int resolve_pool_on_dev(const char *base, struct pool_ext *exts, int max_exts, uint64_t *out_size) {
+    /* 1. Try exFAT directly on <base>p1 (part_off=0) or <base> (MBR/GPT part1 offset) */
+    char p1[80]; snprintf(p1, sizeof(p1), "%sp1", base);
+    int fd = open(p1, O_RDONLY);
     if (fd >= 0) {
         int n = exfat_resolve_pool(fd, 0, exts, max_exts, out_size);
         close(fd);
         if (n > 0) {
-            snprintf(g_pool_dev, sizeof(g_pool_dev), "/dev/nvme0n1p1");
+            snprintf(g_pool_dev, sizeof(g_pool_dev), "%s", p1);
             snprintf(g_pool_fs,  sizeof(g_pool_fs),  "exfat");
             return n;
         }
     }
-    fd = open(CFE_DEV, O_RDONLY);
+    fd = open(base, O_RDONLY);
     if (fd >= 0) {
         /* Try superfloppy (off=0) then MBR partition entries 0..3 */
         int n = exfat_resolve_pool(fd, 0, exts, max_exts, out_size);
@@ -668,13 +672,26 @@ static int resolve_any_pool(struct pool_ext *exts, int max_exts, uint64_t *out_s
         }
         close(fd);
         if (n > 0) {
-            snprintf(g_pool_dev, sizeof(g_pool_dev), "%s", CFE_DEV);
+            snprintf(g_pool_dev, sizeof(g_pool_dev), "%s", base);
             snprintf(g_pool_fs,  sizeof(g_pool_fs),  "exfat");
             return n;
         }
     }
-    /* 2. Fall back to FAT32 FIBMAP */
-    return resolve_vfat_pool_extents(exts, max_exts, out_size);
+    /* 2. Fall back to FAT32 FIBMAP for this device */
+    return resolve_vfat_pool_extents(base, exts, max_exts, out_size);
+}
+
+/* Scan BOTH CFexpress slots (either NVMe enumeration order) so the pool is found
+ * whichever card/slot it lives on — makes two-card setups (e.g. Slot-1 MP4 for
+ * synced audio + pool on the other card) work regardless of insertion order. */
+static int resolve_any_pool(struct pool_ext *exts, int max_exts, uint64_t *out_size) {
+    static const char *const bases[] = { "/dev/nvme0n1", "/dev/nvme1n1", "/dev/nvme0n2", "/dev/nvme2n1" };
+    for (int i = 0; i < (int)(sizeof(bases) / sizeof(bases[0])); i++) {
+        if (access(bases[i], F_OK) != 0) continue;
+        int n = resolve_pool_on_dev(bases[i], exts, max_exts, out_size);
+        if (n > 0) return n;
+    }
+    return -1;
 }
 
 static int pread_via_extents(int raw_fd, const struct pool_ext *exts, int nexts,
