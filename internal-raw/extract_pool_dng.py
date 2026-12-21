@@ -138,7 +138,10 @@ def clip_folder_name(cid: int, sv_n: int, raw_dur: float, info: str) -> str:
     asp = "3-2OG" if sv_n == 2848 else "16-9"
     dur_s = max(1, round(raw_dur))
     m = re.search(r"t=(\d+)", info)
-    if m:
+    # Only use the stamp if it is a plausible real epoch (>= 2020-01-01). The camera's
+    # Linux clock is often unset (counts from boot, e.g. t=63 -> 1970), which is useless
+    # for naming, so fall back to the dateless name in that case.
+    if m and int(m.group(1)) >= 1577836800:
         ts = datetime.datetime.fromtimestamp(int(m.group(1)))
         return f"{ts:%Y-%m-%d_%H%M%S}_CLIP{cid:04d}_{asp}_{dur_s}s"
     return f"CLIP{cid:04d}_{asp}_{dur_s}s"
