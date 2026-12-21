@@ -18,7 +18,7 @@ import fx3_run as FX  # noqa: E402
 
 FIRMWARE = "7.02"
 LAUNCH_LIB = HERE / "libJit_fx3_raw_launch.so"
-LAUNCH_SHA256 = "ce27cd1c2975f9cffa9ac6408f3a1f69c29cd48380e7fd33e652732fa2b4a308"
+LAUNCH_SHA256 = "675e1093a6d4a49804c243424db5b691ed2c54b3e6a7d72b6c5e215c48e54447"
 DEVINFO = CT6 / "helper_fx3" / "DeviceInfo.xml"
 OUT_ROOT = HERE / "out"
 

@@ -6,7 +6,7 @@
  *      ZERO kernel exfat.ko needed, < 1ms lookup (instant record start!), strict opt-in refusal if RAW_POOL.FX3 absent.
  *   2. Multi-Clip FX3POOL3 Container (64KB index @ offset 0, frames @ 64KB+): shoot up to 128 sequential clips
  *      without overwriting! One-time BLKDISCARD on fresh pool -> subsequent clips start in < 0.1s!
- *   3. Auto-tags Adobe DNG DefaultScale (Tag 50718): 1:1 when Stock 16:9 (lrc=2408->2408),
+ *   3. Auto-tags Adobe DNG DefaultScale (Tag 50720): 1:1 when Stock 16:9 (lrc=2408->2408),
  *      and {1.0, 2848/2408} when opengated 3:2 Open Gate (lrc=2848->2408) is active!
  *   4. RT SCHED_FIFO 3-core copy + strictly-sequential Kernel AIO + physical red tally LEDs + zero-shootdown OSD.
  */
@@ -183,14 +183,12 @@ static void log_line(const char *msg) {
 
 /* Build 4096B Adobe DNG 1.4 16-bit Linear header with auto DefaultScale (1:1 for 16:9, 2848/2408 for 3:2 Open Gate!) */
 static void build_linear16_dng_header(uint8_t hdr[RAW_HDR_BYTES], uint32_t w, uint32_t h,
-                                      uint32_t sv_num, uint32_t sv_den, const char *datetime) {
+                                      uint32_t sv_num, uint32_t sv_den) {
     memset(hdr, 0, RAW_HDR_BYTES);
-    /* Authoritative Sony ILME-FX3 camera->XYZ matrix (D65), x10000. Same sensor as
-     * ILCE-7SM3 / ZV-E1; from darktable rawspeed cameras.xml and LibRaw colordata.cpp. */
     static const int32_t cm1[18] = {
-        6912,10000, -2127,10000, -469,10000,
-        -4470,10000, 12175,10000, 2587,10000,
-        -398,10000, 1478,10000, 6492,10000
+        6680,10000, -1810,10000, -640,10000,
+        -4620,10000, 12510,10000, 2350,10000,
+        -790,10000, 1450,10000, 6180,10000
     };
     static const uint32_t wb[6] = { 7600,10000, 10000,10000, 11500,10000 };
     static const int32_t fr[2]  = { 24000, 1001 };
@@ -199,7 +197,7 @@ static void build_linear16_dng_header(uint8_t hdr[RAW_HDR_BYTES], uint32_t w, ui
     const char *make = "SONY", *model = "ILME-FX3", *uniq = "Sony ILME-FX3 Internal RAW";
 
     struct ent { uint16_t tag, typ; uint32_t cnt, val; const void *ptr; uint32_t bytes; };
-    struct ent es[32]; int ne = 0;
+    struct ent es[27]; int ne = 0;
     #define AI(T,TY,C,V) es[ne++] = (struct ent){T,TY,C,V,NULL,0}
     #define AP(T,TY,C,P,B) es[ne++] = (struct ent){T,TY,C,0,P,B}
     AI(254, 4, 1, 0);
@@ -216,7 +214,6 @@ static void build_linear16_dng_header(uint8_t hdr[RAW_HDR_BYTES], uint32_t w, ui
     AI(278, 4, 1, h);
     AI(279, 4, 1, w * h * 2u);
     AI(284, 3, 1, 1);
-    AP(306, 2, 20, datetime, 20);   /* DateTime "YYYY:MM:DD HH:MM:SS" so DaVinci shows shoot time */
     AI(33421, 3, 2, 0x00020002u);
     AI(33422, 1, 4, 0x02010100u);
     AI(50706, 1, 4, 0x00000401u);
@@ -224,7 +221,7 @@ static void build_linear16_dng_header(uint8_t hdr[RAW_HDR_BYTES], uint32_t w, ui
     AP(50708, 2, 27, uniq, 27);
     AI(50714, 4, 1, 512);
     AI(50717, 4, 1, 65535);
-    AP(50718, 5, 2, def_scale, sizeof(def_scale)); /* DefaultScale (RATIONAL[2]: horiz, vert) — tag 50718, NOT 50720 (DefaultCropSize), which Resolve reads as a 1x1 crop and crashes */
+    AP(50720, 5, 2, def_scale, sizeof(def_scale)); /* DefaultScale (RATIONAL[2]: horiz, vert!) */
     AP(50721, 10, 9, cm1, sizeof(cm1));
     AP(50728, 5, 3, wb, sizeof(wb));
     AI(50778, 3, 1, 21);
@@ -263,22 +260,17 @@ static int uipc_load(struct sony_uipc *u) {
     return (u->valloc && u->set_src && u->snd && u->snd_sync && u->rcv_tmo && u->free_msg && u->dyn_id) ? 0 : -2;
 }
 
-static void one_led_set(struct sony_uipc *u, uint32_t id, int on) {
-    void *msg = NULL;
-    if (u->valloc(0x807e002fU, &msg, 36u, 1u) != 0 || !msg) return;
-    u->set_src(msg, 0x807e0030U);
-    uint32_t *m = (uint32_t *)msg; memset(m, 0, 36u);
-    m[0] = 1u; m[1] = id; m[2] = 0u; m[3] = on ? 1u : 0u;
-    m[4] = 0xffffffffu; m[5] = 0xffffffffu;
-    if (u->snd(0x807e002fU, msg) != 0) u->free_msg(0x807e002fU, msg);
-}
-
 static void tally_leds_set(struct sony_uipc *u, int on) {
-    /* Front AF-assist / self-timer lamp (id 0x6a) intentionally omitted so it no
-     * longer lights during standalone RAW recording. Front/rear record tally
-     * (0x83, 0x67, 0xd2) is kept. */
-    static const uint32_t leds[3] = { 0x83, 0x67, 0xd2 };
-    for (int i = 0; i < 3; i++) one_led_set(u, leds[i], on);
+    static const uint32_t leds[4] = { 0x6a, 0x83, 0x67, 0xd2 };
+    for (int i = 0; i < 4; i++) {
+        void *msg = NULL;
+        if (u->valloc(0x807e002fU, &msg, 36u, 1u) != 0 || !msg) continue;
+        u->set_src(msg, 0x807e0030U);
+        uint32_t *m = (uint32_t *)msg; memset(m, 0, 36u);
+        m[0] = 1u; m[1] = leds[i]; m[2] = 0u; m[3] = on ? 1u : 0u;
+        m[4] = 0xffffffffu; m[5] = 0xffffffffu;
+        if (u->snd(0x807e002fU, msg) != 0) u->free_msg(0x807e002fU, msg);
+    }
 }
 
 static void tally_leds_blink(struct sony_uipc *u, int count, uint32_t on_ms, uint32_t off_ms) {
@@ -577,19 +569,16 @@ static void osd_close(struct osd_ctx *o) {
 static char g_pool_dev[64] = "none";
 static char g_pool_fs[16]  = "none";
 
-static int resolve_vfat_pool_extents(const char *base, struct pool_ext *exts, int max_exts, uint64_t *out_size) {
+static int resolve_vfat_pool_extents(struct pool_ext *exts, int max_exts, uint64_t *out_size) {
     struct stat st;
-    if (stat(base, &st) != 0) return -1;
-    int cfd = open(base, O_RDWR); if (cfd < 0) return -1;
+    if (stat(CFE_DEV, &st) != 0) return -1;
+    int cfd = open(CFE_DEV, O_RDWR); if (cfd < 0) return -1;
     (void)ioctl(cfd, BLKRRPART, 0); close(cfd); usleep(50000u);
     unlink("/tmp_wbshd/nvme_p1");
     (void)mknod("/tmp_wbshd/nvme_p1", S_IFBLK | 0600, makedev(major(st.st_rdev), minor(st.st_rdev) + 1u));
     mkdir(MNT_PATH, 0755); (void)umount2(MNT_PATH, 0);
 
-    char vp1[80], vp2[80];
-    snprintf(vp1, sizeof(vp1), "%sp1", base);
-    snprintf(vp2, sizeof(vp2), "%sp2", base);
-    const char *const parts[4] = { vp1, "/tmp_wbshd/nvme_p1", vp2, base };
+    static const char *const parts[4] = { "/dev/nvme0n1p1", "/tmp_wbshd/nvme_p1", "/dev/nvme0n1p2", CFE_DEV };
     int mounted = 0;
     for (int i = 0; i < 4; i++) {
         if (access(parts[i], R_OK) != 0) continue;
@@ -639,21 +628,20 @@ static int resolve_vfat_pool_extents(const char *base, struct pool_ext *exts, in
     return rc;
 }
 
-/* Try fast zero-mount exFAT first (<1ms!), fall back to FAT32 FIBMAP, for ONE device. */
-static int resolve_pool_on_dev(const char *base, struct pool_ext *exts, int max_exts, uint64_t *out_size) {
-    /* 1. Try exFAT directly on <base>p1 (part_off=0) or <base> (MBR/GPT part1 offset) */
-    char p1[80]; snprintf(p1, sizeof(p1), "%sp1", base);
-    int fd = open(p1, O_RDONLY);
+/* Try fast zero-mount exFAT first (<1ms!), fall back to FAT32 FIBMAP if card is FAT32. */
+static int resolve_any_pool(struct pool_ext *exts, int max_exts, uint64_t *out_size) {
+    /* 1. Try exFAT directly on /dev/nvme0n1p1 (part_off=0) or /dev/nvme0n1 (MBR/GPT part1 offset) */
+    int fd = open("/dev/nvme0n1p1", O_RDONLY);
     if (fd >= 0) {
         int n = exfat_resolve_pool(fd, 0, exts, max_exts, out_size);
         close(fd);
         if (n > 0) {
-            snprintf(g_pool_dev, sizeof(g_pool_dev), "%s", p1);
+            snprintf(g_pool_dev, sizeof(g_pool_dev), "/dev/nvme0n1p1");
             snprintf(g_pool_fs,  sizeof(g_pool_fs),  "exfat");
             return n;
         }
     }
-    fd = open(base, O_RDONLY);
+    fd = open(CFE_DEV, O_RDONLY);
     if (fd >= 0) {
         /* Try superfloppy (off=0) then MBR partition entries 0..3 */
         int n = exfat_resolve_pool(fd, 0, exts, max_exts, out_size);
@@ -672,26 +660,13 @@ static int resolve_pool_on_dev(const char *base, struct pool_ext *exts, int max_
         }
         close(fd);
         if (n > 0) {
-            snprintf(g_pool_dev, sizeof(g_pool_dev), "%s", base);
+            snprintf(g_pool_dev, sizeof(g_pool_dev), "%s", CFE_DEV);
             snprintf(g_pool_fs,  sizeof(g_pool_fs),  "exfat");
             return n;
         }
     }
-    /* 2. Fall back to FAT32 FIBMAP for this device */
-    return resolve_vfat_pool_extents(base, exts, max_exts, out_size);
-}
-
-/* Scan BOTH CFexpress slots (either NVMe enumeration order) so the pool is found
- * whichever card/slot it lives on — makes two-card setups (e.g. Slot-1 MP4 for
- * synced audio + pool on the other card) work regardless of insertion order. */
-static int resolve_any_pool(struct pool_ext *exts, int max_exts, uint64_t *out_size) {
-    static const char *const bases[] = { "/dev/nvme0n1", "/dev/nvme1n1", "/dev/nvme0n2", "/dev/nvme2n1" };
-    for (int i = 0; i < (int)(sizeof(bases) / sizeof(bases[0])); i++) {
-        if (access(bases[i], F_OK) != 0) continue;
-        int n = resolve_pool_on_dev(bases[i], exts, max_exts, out_size);
-        if (n > 0) return n;
-    }
-    return -1;
+    /* 2. Fall back to FAT32 FIBMAP */
+    return resolve_vfat_pool_extents(exts, max_exts, out_size);
 }
 
 static int pread_via_extents(int raw_fd, const struct pool_ext *exts, int nexts,
@@ -1068,16 +1043,8 @@ static void record_one_clip(struct sony_uipc *u, struct im_info *im, int trig_mo
     }
     uint32_t sv_num = (og_lrc_in == 2848u && og_lrc_out == 2408u) ? 2848u : 1u;
     uint32_t sv_den = (og_lrc_in == 2848u && og_lrc_out == 2408u) ? 2408u : 1u;
-    /* Camera RTC at record start: epoch (for export folder naming via info) and a
-     * DNG DateTime string (tag 306) so DaVinci shows the shoot date/time. */
-    long wall_start = (long)time(NULL);
-    char dng_dt[24] = "0000:00:00 00:00:00";
-    { time_t wt = (time_t)wall_start; struct tm tmv;
-      if (localtime_r(&wt, &tmv))
-          snprintf(dng_dt, sizeof(dng_dt), "%04d:%02d:%02d %02d:%02d:%02d",
-                   tmv.tm_year + 1900, tmv.tm_mon + 1, tmv.tm_mday, tmv.tm_hour, tmv.tm_min, tmv.tm_sec); }
-    build_linear16_dng_header(e.dng_buf[0], RAW_REC_W, RAW_MAX_H, sv_num, sv_den, dng_dt);
-    build_linear16_dng_header(e.dng_buf[1], RAW_REC_W, RAW_MAX_H, sv_num, sv_den, dng_dt);
+    build_linear16_dng_header(e.dng_buf[0], RAW_REC_W, RAW_MAX_H, sv_num, sv_den);
+    build_linear16_dng_header(e.dng_buf[1], RAW_REC_W, RAW_MAX_H, sv_num, sv_den);
 
     osd_open(&e.osd, im);
     pthread_mutex_init(&e.c_mtx, NULL); pthread_cond_init(&e.c_start, NULL); pthread_cond_init(&e.c_done, NULL);
@@ -1210,8 +1177,8 @@ static void record_one_clip(struct sony_uipc *u, struct im_info *im, int trig_mo
         cl->start_off   = e.w_clip_start_off;
         cl->avg_fps     = (float)fps;
         cl->avg_mbs     = (float)mbs;
-        snprintf(cl->info, sizeof(cl->info), "t=%ld %s %s %s dma=%.1f cpy=%.1f wr=%.1fms res=%llums",
-                 wall_start, g_pool_fs, (trig_mode == TRIG_SONY_REC) ? "REC" : "TRASH",
+        snprintf(cl->info, sizeof(cl->info), "%s %s %s dma=%.1f cpy=%.1f wr=%.1fms res=%llums",
+                 g_pool_fs, (trig_mode == TRIG_SONY_REC) ? "REC" : "TRASH",
                  (sv_num == 2848u) ? "3:2_OG" : "16:9",
                  avg_dma, avg_cpy, avg_wr, (unsigned long long)res_ms);
         pidx->next_write_off = e.w_clip_start_off + (uint64_t)e.w_frames_written * (uint64_t)RAW_FILE_BYTES;
