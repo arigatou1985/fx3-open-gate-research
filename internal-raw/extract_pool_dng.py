@@ -170,7 +170,11 @@ def main():
     all_ok = True
     pool_vol = pool.parents[1]
     print(f"Pool: {pool} ({pool.stat().st_size / 1e9:.2f} GB)")
-    out_root = Path.home() / "Desktop" / "FX3_RAW_Exports"
+    # Each run goes in its own date-time session folder (from the Mac's real clock),
+    # so re-exports or new shoots never overwrite earlier ones. Clip ids restart at 1
+    # for every fresh pool, so without this a new CLIP0001 would clobber an old one.
+    export_base = Path.home() / "Desktop" / "FX3_RAW_Exports"
+    out_root = export_base / datetime.datetime.now().strftime("%Y-%m-%d_%H%M%S")
     out_root.mkdir(parents=True, exist_ok=True)
 
     slot1_mp4s = find_slot1_mp4s(pool_vol)
