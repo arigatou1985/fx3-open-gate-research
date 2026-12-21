@@ -4,12 +4,16 @@
 Automatically scans mounted Slot-1 SD cards (/Volumes/*/M4ROOT/CLIP/*.MP4) and extracts matching
 48 kHz 24-bit PCM AUDIO.wav (2ch or 4ch XLR Top Handle!) straight into each CLIP_XXXX/ folder!
 """
-import re, shutil, struct, subprocess, sys
+import os, re, shutil, struct, subprocess, sys
 from pathlib import Path
 
+def cli_args() -> list[str]:
+    return [a for a in sys.argv[1:] if not a.startswith("--")]
+
 def find_pool() -> Path:
-    if len(sys.argv) > 1:
-        p = Path(sys.argv[1])
+    args = cli_args()
+    if args:
+        p = Path(args[0])
         if p.is_file():
             return p
         if (p / "FX3_RAW" / "RAW_POOL.FX3").is_file():
@@ -125,8 +129,28 @@ def extract_wav(mp4: Path, out_wav: Path) -> bool:
     )
     return r.returncode == 0 and out_wav.is_file() and out_wav.stat().st_size > 1000
 
+def clear_pool_index(pool: Path, pool_sz: int, trimmed: int) -> None:
+    """Reset the FX3POOL3 index to empty so the pool is ready to record again.
+
+    Zeroes the 64 KB index (num_clips=0, next_write_off=65536) while keeping
+    FX3POOL3/version/pool_size/trimmed, so the daemon reuses the same prepared
+    pool without a re-prep. The clip frame data is not erased, just marked free
+    to overwrite. Only called after every clip extracted without error.
+    """
+    POOL_DATA_START = 65536
+    idx = bytearray(POOL_DATA_START)
+    idx[0:8] = b"FX3POOL3"
+    struct.pack_into("<IIQQI", idx, 8, 3, 0, pool_sz, POOL_DATA_START, trimmed)
+    with pool.open("r+b") as f:
+        f.seek(0)
+        f.write(idx)
+        f.flush()
+        os.fsync(f.fileno())
+
 def main():
     pool = find_pool()
+    want_clear = "--clear" in sys.argv[1:]
+    all_ok = True
     pool_vol = pool.parents[1]
     print(f"Pool: {pool} ({pool.stat().st_size / 1e9:.2f} GB)")
     out_root = Path.home() / "Desktop" / "FX3_RAW_Exports"
@@ -166,6 +190,7 @@ def main():
                     data = pf.read(fbytes)
                     if len(data) != fbytes or data[:4] != b"II*\x00":
                         print(f"    Stopped early at frame {fi}")
+                        all_ok = False
                         break
                     data = fix_dng_scale_tag(data)
                     data = fix_dng_colormatrix(data)
@@ -195,6 +220,14 @@ def main():
             )
             print(f"    -> extracted {ok} DNGs into {cdir}")
         print(f"\nDONE! Open {out_root} in DaVinci Resolve.")
+        if want_clear:
+            if all_ok:
+                clear_pool_index(pool, pool_sz, trimmed)
+                print(f"--clear: pool index reset — {num_clips} clip(s) cleared, "
+                      f"{pool_sz/1e9:.0f} GB free to record again (data left to be overwritten).")
+            else:
+                print("--clear: NOT clearing — a clip stopped early, so the pool is kept. "
+                      "Re-run the export and check the clips first.")
         return
 
     raise SystemExit("RAW_POOL.FX3 does not start with FX3POOL3 header.")
