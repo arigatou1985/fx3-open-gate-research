@@ -56,6 +56,32 @@ def find_slot1_mp4s(pool_vol: Path) -> list[tuple[Path, float, str]]:
                         mp4s.append((m, dur, tc))
     return mp4s
 
+def fix_dng_scale_tag(data: bytes) -> bytes:
+    """Correct the camera's mis-numbered DefaultScale tag in a DNG header.
+
+    The FX3 daemon writes the vertical-desqueeze RATIONAL[2] under tag 50720
+    (DefaultCropSize) instead of 50718 (DefaultScale). Read as DefaultCropSize
+    the {1,1} value means a 1x1-pixel crop, which crashes DaVinci Resolve on
+    import. Rewriting the tag id to 50718 turns it into a valid DefaultScale
+    (1:1 for 16:9, 2848/2408 for 3:2 Open Gate) with no bogus crop left behind.
+    """
+    if len(data) < 8 or data[:4] != b"II*\x00":
+        return data
+    ifd = struct.unpack_from("<I", data, 4)[0]
+    if ifd + 2 > len(data):
+        return data
+    ne = struct.unpack_from("<H", data, ifd)[0]
+    if ifd + 2 + ne * 12 > len(data):
+        return data
+    for i in range(ne):
+        eoff = ifd + 2 + i * 12
+        tag, typ, cnt = struct.unpack_from("<HHI", data, eoff)
+        if tag == 50720 and typ == 5 and cnt == 2:   # DefaultCropSize -> DefaultScale
+            buf = bytearray(data)
+            struct.pack_into("<H", buf, eoff, 50718)
+            return bytes(buf)
+    return data
+
 def extract_wav(mp4: Path, out_wav: Path) -> bool:
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
@@ -108,6 +134,7 @@ def main():
                     if len(data) != fbytes or data[:4] != b"II*\x00":
                         print(f"    Stopped early at frame {fi}")
                         break
+                    data = fix_dng_scale_tag(data)
                     (cdir / f"FX3_RAW_{fi:06d}.dng").write_bytes(data)
                     ok = fi
 
